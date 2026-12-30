@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#080b10" />
+    <link rel="icon" href="/favicon.svg" />
+    <link rel="stylesheet" href="/src/rdp/desktop.css" />
+    <title>远程桌面 · EdgeSSH</title>
+  </head>
+  <body>
+    <header>
+      <a href="/" id="home"><img src="/favicon.svg" width="26" height="26" alt="" />EdgeSSH</a>
+      <span id="label">远程桌面</span>
+      <nav hidden>
+        <button id="attention">Ctrl + Alt + Del</button>
+        <button id="fullscreen">全屏</button>
+        <button id="disconnect">断开</button>
+      </nav>
+    </header>
+    <main>
+      <section>
+        <span class="eyebrow">RDP · 实验功能</span>
+        <h1>远程桌面</h1>
+        <p id="target" hidden></p>
+        <p id="status" role="status">正在读取主机信息…</p>
+        <div id="certificate" hidden>
+          <strong>服务器证书 · SHA-256</strong>
+          <code id="digest"></code>
+          <a href="https://github.com/haobanz/EdgeSSH/blob/main/docs/rdp.md" target="_blank" rel="noopener noreferrer">如何在 Windows 上核对指纹？</a>
+          <div id="changed" hidden>
+            上次信任的指纹
+            <code id="previous"></code>
+            <button id="forget">移除旧指纹并重新检查</button>
+          </div>
+          <label id="check" hidden
+            ><input
+              id="verify"
+              type="checkbox"
+            />我已通过服务器控制台等可靠渠道核对指纹，在此浏览器信任该证书</label
+          >
+        </div>
+        <form hidden autocomplete="off">
+          <label
+            >桌面分辨率<select id="resolution">
+              <option value="1024x640">1024 × 640</option>
+              <option value="1280x720" selected>1280 × 720</option>
+              <option value="1440x900">1440 × 900</option>
+              <option value="1920x1080">1920 × 1080</option>
+            </select></label
+          >
+          <label
+            >Windows 密码<input id="password" type="password" required autocomplete="off" disabled
+          /></label>
+          <p>密码仅用于本次连接，EdgeSSH 不保存。</p>
+          <button class="primary" id="connect" disabled>连接桌面</button>
+        </form>
+        <button id="retry" hidden>重新连接</button>
+        <a href="/" class="back">返回主机列表</a>
+      </section>
+      <canvas tabindex="0" aria-label="远程桌面，单击后使用键盘" hidden></canvas>
+    </main>
+    <script type="module" src="/src/rdp/desktop.mjs"></script>
+  </body>
+</html>

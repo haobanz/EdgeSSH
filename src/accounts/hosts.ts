@@ -4,8 +4,10 @@ import { APIError, json, readJSON } from './http';
 import { locateHost, type HostLocation } from './location';
 import type { SystemInfo } from '../backend/system-info';
 import { readKeychainKey } from './keychain';
+import { rdpTarget } from '../backend/rdp-target';
 
 export interface HostPayload {
+  protocol?: 'ssh' | 'rdp';
   name: string;
   group: string;
   host: string;
@@ -47,7 +49,7 @@ export async function readJumpHost(env: Env, accountId: string, id: string): Pro
     .bind(id, accountId).first<HostRow>();
   if (!row) throw new APIError('跳板机不存在，请重新选择。', 404);
   const jump = await decryptHost<HostPayload>(row.encrypted_payload, env.ENCRYPTION_KEY, accountId, id);
-  if (jump.jumpHostId || !jump.fingerprint) throw new APIError('请选择已保存指纹的直连跳板机。');
+  if (jump.protocol === 'rdp' || jump.jumpHostId || !jump.fingerprint) throw new APIError('请选择已保存指纹的直连跳板机。');
   const { host, port, username, authMethod, password, privateKey, keychainId, keyPassphrase } = jump;
   return { host, port, username, authMethod, password, privateKey, keychainId, keyPassphrase, expectedFingerprint: jump.fingerprint };
 }
@@ -77,7 +79,39 @@ function systemInfo(body: Record<string, unknown>): SystemInfo {
   };
 }
 
+export async function readRdpHost(env: Env, accountId: string, id: string, updatedAt: number) {
+  const row = await env.DB.prepare('SELECT id, encrypted_payload, updated_at FROM hosts WHERE id = ? AND account_id = ?')
+    .bind(id, accountId).first<HostRow>();
+  if (!row) throw new APIError('主机不存在。', 404);
+  if (row.updated_at !== updatedAt) throw new APIError('主机已更改，请刷新列表。', 409);
+  const payload = await decryptHost<HostPayload>(row.encrypted_payload, env.ENCRYPTION_KEY, accountId, id);
+  if (payload.protocol !== 'rdp') throw new APIError('请选择 RDP 主机。');
+  return rdpTarget(payload.host, payload.port);
+}
+
+function validateRdp(body: Record<string, unknown>): HostPayload {
+  // 密码仅在浏览器的 RDP 客户端中使用，拒收凭据和所有 SSH 专属选项。
+  const fields = ['protocol', 'name', 'group', 'host', 'port', 'username', 'authMethod'];
+  if (Object.keys(body).some(key => !fields.includes(key))
+    || (body.authMethod !== undefined && body.authMethod !== 'password')) {
+    throw new APIError('RDP 不保存密码或 SSH 配置。');
+  }
+  const { host, port } = rdpTarget(body.host, body.port);
+  const username = text(body, 'username', 128).trim();
+  if (!username || /[\x00-\x1f\x7f]/.test(username)) throw new APIError('请检查 Windows 用户名。');
+  return {
+    protocol: 'rdp', host, port, username, authMethod: 'password',
+    name: text(body, 'name', 80, host).trim() || host,
+    group: text(body, 'group', 40, '个人').trim() || '个人',
+    initialCommand: '', termType: 'xterm-256color', encoding: 'utf-8', fingerprint: '', location: null,
+  };
+}
+
 function validate(body: Record<string, unknown>, previous?: HostPayload): HostPayload {
+  const protocol = body.protocol === undefined ? 'ssh' : body.protocol;
+  if (protocol !== 'rdp' && protocol !== 'ssh') throw new APIError('不支持此主机协议。');
+  if (previous && protocol !== (previous.protocol ?? 'ssh')) throw new APIError('不能切换现有主机的协议。', 409);
+  if (protocol === 'rdp') return validateRdp(body);
   const authMethod = body.authMethod;
   const credential = authMethod === 'publickey'
     ? body.keychainId !== undefined ? { keychainId: body.keychainId, ...(body.privateKey !== undefined ? { privateKey: body.privateKey } : {}) }
@@ -130,7 +164,8 @@ export async function hostsRoute(request: Request, env: Env, accountId: string, 
       row, payload: await decryptHost<HostPayload>(row.encrypted_payload, env.ENCRYPTION_KEY, accountId, row.id),
     })));
     const retryBefore = Date.now() - LOCATION_RETRY_MS;
-    const stale = records.filter(({ payload }) => !payload.jumpHostId && !payload.location && (payload.locationCheckedAt ?? 0) < retryBefore)
+    const stale = records.filter(({ payload }) => payload.protocol !== 'rdp' && !payload.jumpHostId
+      && !payload.location && (payload.locationCheckedAt ?? 0) < retryBefore)
       .slice(0, LOCATION_REFRESH_BATCH);
     if (stale.length) {
       // 每次列表最多回填少量旧记录，避免大账户刷新时同时发起过多外部查询。
@@ -157,6 +192,7 @@ export async function hostsRoute(request: Request, env: Env, accountId: string, 
       return json({ ok: true });
     }
     previous = await decryptHost<HostPayload>(previousRow.encrypted_payload, env.ENCRYPTION_KEY, accountId, id);
+    if (action && previous.protocol === 'rdp') throw new APIError('RDP 不支持此操作。', 400);
     if (action === 'credentials' && request.method === 'POST') {
       // 拒绝不认识跳板的旧客户端，避免后续按直连解析内部主机名。
       if (previous.jumpHostId && (await readJSON(request)).jumpHostId !== previous.jumpHostId) {
@@ -184,12 +220,17 @@ export async function hostsRoute(request: Request, env: Env, accountId: string, 
   if (payload.jumpHostId) {
     if (payload.jumpHostId === hostId) throw new APIError('不能选择主机自身作为跳板。');
     await readJumpHost(env, accountId, payload.jumpHostId);
-  } else if (!previous || previous.host !== payload.host || !previous.location) {
+  } else if (payload.protocol !== 'rdp' && (!previous || previous.host !== payload.host || !previous.location)) {
     await refreshLocation(payload);
   }
   const encrypted = await encryptHost(payload, env.ENCRYPTION_KEY, accountId, hostId);
-  const now = Date.now();
-  if (id) {
+  const now = Math.max(Date.now(), (previousRow?.updated_at ?? 0) + 1);
+  if (id && payload.protocol === 'rdp') {
+    // RDP 升级请求依赖版本号，不能让并发编辑把相同版本指向另一台机器。
+    const result = await env.DB.prepare('UPDATE hosts SET encrypted_payload = ?, updated_at = ? WHERE id = ? AND account_id = ? AND updated_at = ?')
+      .bind(encrypted, now, id, accountId, previousRow!.updated_at).run();
+    if (!result.meta.changes) throw new APIError('主机已更改，请刷新列表。', 409);
+  } else if (id) {
     const result = await env.DB.prepare('UPDATE hosts SET encrypted_payload = ?, updated_at = ? WHERE id = ? AND account_id = ?')
       .bind(encrypted, now, id, accountId).run();
     if (!result.meta.changes) throw new APIError('主机已被删除，请刷新列表。', 404);

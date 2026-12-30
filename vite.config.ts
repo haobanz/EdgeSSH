@@ -1,6 +1,10 @@
+import { resolve } from 'node:path';
+import { ironRdp, rdpPackage } from './rdp-vite';
 import { defineConfig } from 'vite';
 
 export default defineConfig({
+  plugins: [ironRdp()],
+  optimizeDeps: { exclude: [rdpPackage] },
   root: 'frontend',
   base: '/',
   server: {
@@ -23,6 +27,7 @@ export default defineConfig({
     minifySyntax: false,
   },
   build: {
+    rollupOptions: { input: [resolve('frontend/index.html'), resolve('frontend/rdp.html')] },
     outDir: '../dist',
     emptyOutDir: true,
     sourcemap: false,

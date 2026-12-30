@@ -130,7 +130,7 @@ export async function githubCallback(request: Request, env: Env, fetcher: typeof
   return response;
 }
 
-export async function githubAccount(request: Request, env: Env, authRevision: number): Promise<{ username: string }> {
+export async function githubAccount(request: Request, env: Env, authRevision: number): Promise<{ username: string; expiresAt: number }> {
   const settings = config(env);
   const token = cookie(request, sessionCookie);
   if (!token) throw new APIError('请先使用 GitHub 登录。', 401);
@@ -138,7 +138,7 @@ export async function githubAccount(request: Request, env: Env, authRevision: nu
     const payload = await verify(settings, 'session', token);
     if (payload.sub !== settings.GH_ADMIN_ID || typeof payload.username !== 'string'
       || payload.revision !== authRevision) throw new Error('Invalid identity');
-    return { username: payload.username };
+    return { username: payload.username, expiresAt: payload.exp! * 1000 };
   } catch {
     throw new APIError('登录已过期，请重新登录。', 401);
   }

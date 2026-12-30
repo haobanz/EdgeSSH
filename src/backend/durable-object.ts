@@ -1,4 +1,5 @@
 import { connect } from 'cloudflare:sockets';
+import { openRdpRelay } from './rdp-relay';
 import { parseConnectMessage, type Env } from '../types';
 import { toSocketHostname } from './security';
 import { verifyRoute } from './connection';
@@ -75,6 +76,7 @@ export class SSHSessionDO implements DurableObject {
     if (url.pathname === '/preview-launch' || url.pathname === '/preview-http') return this.forwarding.preview(request);
     const accountId = request.headers.get('x-account-id');
     if (!accountId) return Response.json({ error: 'Authentication required' }, { status: 401 });
+    if (url.pathname === '/rdp') return openRdpRelay(request, this.state, connect);
     // 已认证的密钥库 API 通过 binding 调用，不创建 SSH 会话或写入存储。
     if (url.pathname === '/keychain-key-info' && request.method === 'POST') {
       const { privateKey, passphrase } = await request.json<{ privateKey: string; passphrase: string }>();

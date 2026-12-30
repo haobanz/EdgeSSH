@@ -117,7 +117,7 @@ export function normalizeTerminalSize(cols: unknown, rows: unknown): TerminalSiz
   return size.cols >= 10 && size.cols <= 1000 && size.rows >= 5 && size.rows <= 1000 ? size : null;
 }
 
-function isValidHost(host: string): boolean {
+export function isValidHost(host: string): boolean {
   const bare = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
   if (bare.includes(':')) {
     try {

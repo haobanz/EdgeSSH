@@ -14,6 +14,7 @@ export interface HostSystemInfo {
 
 export interface CloudHost {
   id: string;
+  protocol?: 'ssh' | 'rdp';
   name: string;
   group: string;
   host: string;
@@ -33,7 +34,8 @@ export interface CloudHost {
 }
 
 export interface Credentials { password?: string; privateKey?: string; keychainId?: string; keyPassphrase?: string }
-export type HostInput = Omit<CloudHost, 'id' | 'location' | 'system' | 'hasCredential' | 'updatedAt'> & Credentials;
+type RdpHostInput = Pick<CloudHost, 'name' | 'group' | 'host' | 'port' | 'username'> & { protocol: 'rdp'; authMethod: 'password' };
+export type HostInput = RdpHostInput | (Omit<CloudHost, 'id' | 'location' | 'system' | 'hasCredential' | 'updatedAt'> & Credentials);
 
 export class APIError extends Error {
   constructor(message: string, readonly status: number) { super(message); }

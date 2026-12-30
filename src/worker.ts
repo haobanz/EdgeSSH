@@ -1,7 +1,8 @@
 import type { Env } from './types';
 import { SSHSessionDO } from './backend/durable-object';
 import { corsPreflightResponse, corsResponse, hasValidWebSocketOrigin, httpsRedirect, isProductionHttp, jsonError, secureResponse } from './http-security';
-import { currentAccount } from './accounts/auth';
+import { currentSession } from './accounts/auth';
+import { rdpUpgrade } from './backend/rdp-route';
 import { authRoute } from './accounts/auth-routes';
 import { authProvider } from './accounts/auth-provider';
 import { hostsRoute } from './accounts/hosts';
@@ -154,8 +155,10 @@ export default {
         if (!location) return corsResponse(jsonError('位置服务暂时不可用。', 503));
         return corsResponse(json({ status: 'ok', sample: '8.8.8.8', location }));
       }
-      const account = isApiRequest || isForwardRequest ? await currentAccount(request, env) : null;
+      const session = isApiRequest || isForwardRequest ? await currentSession(request, env) : null;
+      const account = session?.account;
       if ((isApiRequest || isForwardRequest) && !account) return jsonError('请先登录。', 401);
+      if (url.pathname === '/api/rdp') return await rdpUpgrade(request, env, session!);
       // 转发返回目标网站自己的 CSP，不套主应用 CSP；此路径仍必须先通过管理员认证。
       if (isForwardRequest) return await trustedForwardRoute(request, env, account!.id);
       if (url.pathname === '/api/auth/me' && request.method === 'GET') return json({ account, provider: authProvider(env) });
@@ -184,7 +187,7 @@ export default {
       }
       if (isApiRequest) return corsResponse(jsonError('Not found', 404));
       if (!env.ASSETS) return jsonError('Static assets binding is not configured', 503);
-      return secureResponse(await env.ASSETS.fetch(request));
+      return secureResponse(await env.ASSETS.fetch(request), /^\/rdp(?:\.html|\/)?$/.test(url.pathname));
     } catch (error) {
       const response = apiFailure(error);
       return isApiRequest ? corsResponse(response) : response;

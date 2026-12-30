@@ -16,7 +16,7 @@ interface DashboardActions {
   files: FilePage;
   snippets: Snippets;
   keychain: Keychain;
-  refresh(): Promise<CloudHost[]>;
+  refresh(): Promise<void>;
   connect(host: CloudHost): Promise<void>;
   quickConnect(): void;
   leaveWorkspace(force?: boolean): Promise<boolean>;
@@ -35,6 +35,7 @@ type PaletteId = (typeof palettes)[number]['id'];
 const icons = {
   home: '<path d="m3 10 9-7 9 7v10H3Z"/><path d="M9 20v-7h6v7"/>',
   server: '<rect x="4" y="3" width="16" height="7" rx="2"/><rect x="4" y="14" width="16" height="7" rx="2"/><path d="M8 6.5h.01M8 17.5h.01M15 6.5h2M15 17.5h2"/>',
+  desktop: '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M12 17v4m-5 0h10"/>',
   terminal: '<path d="m5 6 6 6-6 6m8 0h6"/>',
   forward: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 8h18M7 14h10m-3-3 3 3-3 3"/>',
   snippets: '<path d="M9 3H7a2 2 0 0 0-2 2v4l-2 3 2 3v4a2 2 0 0 0 2 2h2m6-18h2a2 2 0 0 1 2 2v4l2 3-2 3v4a2 2 0 0 1-2 2h-2"/>',
@@ -112,7 +113,7 @@ export class Dashboard {
             <div class="storage-note">${icon('shield')}<div><strong>凭据留在你的加密保险箱</strong><p>管理员认证 · D1 加密存储 · 密钥仅在 Worker</p></div><span class="storage-tag">AES-256-GCM</span></div>
             <button class="quick-card" id="bottom-quick">${icon('terminal')}<span><strong>临时连接</strong><small>打开完整 SSH 工作台</small></span><span>↗</span></button>
           </section>
-          <footer class="home-footer"><span>EdgeSSH / Private workspace</span><span>首次保存时查询公网 IP 位置，失败时仍可连接。</span><a href="https://mappojs.com/" target="_blank" rel="noopener noreferrer">地图数据与灵感来自 Mappo.js</a></footer>
+          <footer class="home-footer"><span>EdgeSSH / Private workspace</span><span>首次保存直连 SSH 主机时查询公网 IP 位置，失败时仍可连接。</span><a href="https://mappojs.com/" target="_blank" rel="noopener noreferrer">地图数据与灵感来自 Mappo.js</a></footer>
         </main>
       </div>
       <dialog id="host-editor-dialog" class="host-dialog" aria-labelledby="host-dialog-title">
@@ -120,25 +121,30 @@ export class Dashboard {
           <div class="dialog-heading"><div><p class="home-eyebrow">ENCRYPTED HOST</p><h2 id="host-dialog-title">添加主机</h2></div><button type="button" class="home-button close-dialog" aria-label="关闭">×</button></div>
           <p class="dialog-intro">保存到你的云端主机库，不会写入浏览器本地存储。</p>
           <div class="host-form-grid">
+            <label class="wide">连接协议<select name="protocol"><option value="ssh">SSH · 安全终端</option><option value="rdp">RDP · 远程桌面（实验性）</option></select></label>
             <label>名称<input name="name" maxlength="80" placeholder="例如：Tokyo VPS" required></label>
             <label>分组<input name="group" maxlength="40" value="个人" list="host-groups"><datalist id="host-groups"></datalist></label>
             <label class="wide">主机地址<input name="host" maxlength="253" placeholder="IP 地址或域名" required spellcheck="false"></label>
-            <label>SSH 用户名<input name="username" value="root" maxlength="128" required spellcheck="false"></label>
+            <label><span id="cloud-username-label">SSH 用户名</span><input name="username" value="root" maxlength="128" required spellcheck="false"></label>
             <label>端口<input name="port" type="number" min="1" max="65535" value="22" required></label>
-            <label class="wide">跳板机（ProxyJump）<select name="jumpHostId"></select></label>
-            <label class="wide">认证方式<select name="authMethod"><option value="password">密码</option><option value="publickey">上传 / 填写私钥</option><option value="keychain">密钥链</option></select></label>
-            <label class="wide" id="cloud-password-field">密码<input name="password" type="password" maxlength="4096" autocomplete="new-password"><small class="credential-help">密码会由 Worker 加密后保存。</small></label>
-            <label class="wide" id="cloud-key-field" hidden>私钥<textarea name="privateKey" rows="5" maxlength="65536" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" spellcheck="false"></textarea><small class="credential-help">OpenSSH 新格式私钥；若设了口令，请在下方填写。</small></label>
-            <label class="wide" id="cloud-key-file-field" hidden>私钥文件<input name="privateKeyFile" type="file" accept=".pem,.key,.openssh,text/plain"></label>
-            <label class="wide" id="cloud-keychain-field" hidden>已有密钥<select name="keychainId"><option value="">选择密钥</option></select></label>
-            <label class="wide" id="cloud-key-passphrase-field" hidden>私钥口令<input name="keyPassphrase" type="password" maxlength="1024" autocomplete="off"><small class="credential-help">私钥带口令时填写，与凭据一起加密保存；未加密则留空。</small></label>
           </div>
-          <details class="host-advanced"><summary>高级设置</summary><div class="host-form-grid">
-            <label class="wide">主机指纹<input name="fingerprint" placeholder="SHA256:…，首次连接时确认" maxlength="128"></label>
-            <label class="wide">初始命令<input name="initialCommand" maxlength="4096" placeholder="可选"></label>
-            <label>终端类型<input name="termType" value="xterm-256color" maxlength="64" required></label>
-            <label>编码<select name="encoding"><option value="utf-8">UTF-8</option><option value="gb18030">GB18030</option><option value="big5">Big5</option></select></label>
-          </div></details>
+          <fieldset class="host-ssh-options">
+            <div class="host-form-grid">
+              <label class="wide">跳板机（ProxyJump）<select name="jumpHostId"></select></label>
+              <label class="wide">认证方式<select name="authMethod"><option value="password">密码</option><option value="publickey">上传 / 填写私钥</option><option value="keychain">密钥链</option></select></label>
+              <label class="wide" id="cloud-password-field">密码<input name="password" type="password" maxlength="4096" autocomplete="new-password"><small class="credential-help">密码会由 Worker 加密后保存。</small></label>
+              <label class="wide" id="cloud-key-field" hidden>私钥<textarea name="privateKey" rows="5" maxlength="65536" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" spellcheck="false"></textarea><small class="credential-help">OpenSSH 新格式私钥；若设了口令，请在下方填写。</small></label>
+              <label class="wide" id="cloud-key-file-field" hidden>私钥文件<input name="privateKeyFile" type="file" accept=".pem,.key,.openssh,text/plain"></label>
+              <label class="wide" id="cloud-keychain-field" hidden>已有密钥<select name="keychainId"><option value="">选择密钥</option></select></label>
+              <label class="wide" id="cloud-key-passphrase-field" hidden>私钥口令<input name="keyPassphrase" type="password" maxlength="1024" autocomplete="off"><small class="credential-help">私钥带口令时填写，与凭据一起加密保存；未加密则留空。</small></label>
+            </div>
+            <details class="host-advanced"><summary>高级设置</summary><div class="host-form-grid">
+              <label class="wide">主机指纹<input name="fingerprint" placeholder="SHA256:…，首次连接时确认" maxlength="128"></label>
+              <label class="wide">初始命令<input name="initialCommand" maxlength="4096" placeholder="可选"></label>
+              <label>终端类型<input name="termType" value="xterm-256color" maxlength="64" required></label>
+              <label>编码<select name="encoding"><option value="utf-8">UTF-8</option><option value="gb18030">GB18030</option><option value="big5">Big5</option></select></label>
+            </div></details>
+          </fieldset>
           <p class="host-form-disclosure">首次保存会将解析后的公网 IP 发给 IPWho 服务查询城市，不发送密码或私钥。</p>
           <p id="host-form-error" class="host-form-error" role="alert" hidden></p>
           <div class="dialog-actions"><button class="home-button close-dialog" type="button">取消</button><button class="home-button" id="test-cloud-host" type="button">测试连接</button><button class="home-button primary" id="save-cloud-host" type="submit">加密保存</button></div>
@@ -185,6 +191,15 @@ export class Dashboard {
       if (this.busy || !this.actions.files.confirmLeave()) return;
       if (!(await this.actions.leaveWorkspace())) return;
       this.openWorkspace(); this.actions.quickConnect();
+    });
+    this.field('protocol').addEventListener('change', () => {
+      const rdp = this.isRdp;
+      const port = this.field('port');
+      const username = this.field('username');
+      if (!port.value || port.value === (rdp ? '22' : '3389')) port.value = rdp ? '3389' : '22';
+      if (rdp && username.value === 'root') username.value = '';
+      if (!rdp && !username.value) username.value = 'root';
+      this.updateProtocolFields();
     });
     this.field('authMethod').addEventListener('change', () => this.updateCredentialFields());
     this.field('jumpHostId').addEventListener('change', () => {
@@ -361,19 +376,26 @@ export class Dashboard {
 
   setHosts(hosts: CloudHost[]): void {
     this.hosts = hosts;
-    this.actions.files.setHosts(hosts);
-    this.forwarding.setHosts(hosts);
+    const sshHosts = hosts.filter((host) => host.protocol !== 'rdp');
+    this.actions.files.setHosts(sshHosts);
+    this.forwarding.setHosts(sshHosts);
     if (this.group && !hosts.some((host) => host.group === this.group)) this.group = '';
     this.renderFilters(); this.renderList();
     this.globe?.setHosts(hosts);
     this.get('#region-count').textContent = `${new Set(hosts.map((host) => host.location?.countryCode).filter(Boolean)).size} 个国家 / 地区`;
-    this.get('#host-total').textContent = `${hosts.length} 台主机 · ${hosts.filter((host) => !host.location).length} 台位置未知`;
+    this.get('#host-total').textContent = sshHosts.length === hosts.length
+      ? `${hosts.length} 台主机 · ${hosts.filter((host) => !host.location).length} 台位置未知`
+      : `${hosts.length} 台主机 · ${sshHosts.length} 台 SSH · ${hosts.length - sshHosts.length} 台 RDP`;
+  }
+
+  replaceHost(updated: CloudHost): void {
+    this.setHosts(this.hosts.map((item) => item.id === updated.id ? updated : item));
   }
 
   async refresh(): Promise<void> {
     const button = this.get<HTMLButtonElement>('#refresh-hosts');
     button.disabled = true;
-    try { this.setHosts(await this.actions.refresh()); this.get('#home-notice').hidden = true; }
+    try { await this.actions.refresh(); this.get('#home-notice').hidden = true; }
     catch (error) { this.notice(error instanceof Error ? error.message : '主机加载失败，请重试。'); }
     finally { button.disabled = false; }
   }
@@ -518,23 +540,24 @@ export class Dashboard {
   private renderList(): void {
     const query = this.get<HTMLInputElement>('#host-search').value.trim().toLowerCase();
     const hosts = this.hosts.filter((host) => (!this.group || host.group === this.group)
-      && [host.name, host.host, host.username, host.group, host.location?.city ?? ''].join(' ').toLowerCase().includes(query));
+      && [host.name, host.host, host.username, host.group, host.protocol ?? 'ssh', host.location?.city ?? ''].join(' ').toLowerCase().includes(query));
     const list = this.get('#host-list'); list.replaceChildren();
     if (!hosts.length) {
       const empty = document.createElement('div'); empty.className = 'home-empty';
       empty.innerHTML = `${icon('server')}<strong></strong><p></p>`;
       empty.querySelector('strong')!.textContent = this.hosts.length ? '没有匹配的主机' : '从你的第一台服务器开始';
-      empty.querySelector('p')!.textContent = this.hosts.length ? '试试其他名称、分组或 IP 地址。' : '添加主机后，它会出现在列表与地球上。';
+      empty.querySelector('p')!.textContent = this.hosts.length ? '试试其他名称、分组或 IP 地址。' : '添加 SSH 主机或 RDP 远程桌面。';
       list.append(empty); return;
     }
     for (const group of new Set(hosts.map((host) => host.group))) {
       const heading = document.createElement('h3'); heading.className = 'host-group-heading';
       heading.textContent = `${group} · ${hosts.filter((host) => host.group === group).length}`; list.append(heading);
       for (const host of hosts.filter((host) => host.group === group)) {
+        const rdp = host.protocol === 'rdp';
         const row = document.createElement('article'); row.className = 'host-row';
         const symbol = document.createElement('span'); symbol.className = 'host-symbol';
-        symbol.innerHTML = systemIcon(host.system, icon('server'));
-        const systemLabel = host.system
+        symbol.innerHTML = rdp ? icon('desktop') : systemIcon(host.system, icon('server'));
+        const systemLabel = rdp ? 'RDP 远程桌面' : host.system
           ? [host.system.name, host.system.version, host.system.architecture].filter(Boolean).join(' · ')
           : '连接主机后自动探测操作系统';
         symbol.title = systemLabel;
@@ -546,7 +569,10 @@ export class Dashboard {
         copy.append(name, address);
         const location = document.createElement('span'); location.className = 'host-location';
         const locationText = document.createElement('span'); locationText.className = 'host-location-text';
-        if (host.jumpHostId) {
+        if (rdp) {
+          locationText.textContent = 'RDP 远程桌面';
+          location.append(locationText);
+        } else if (host.jumpHostId) {
           locationText.textContent = '经 ' + jumpName(this.hosts, host.jumpHostId);
           location.title = locationText.textContent;
           location.append(locationText);
@@ -560,18 +586,21 @@ export class Dashboard {
           locationText.textContent = '位置未知';
           location.append(locationText);
         }
-        const relocate = document.createElement('button'); relocate.type = 'button'; relocate.className = 'host-location-refresh';
-        relocate.innerHTML = icon('refresh'); relocate.title = '重新获取公网 IP 与位置';
-        relocate.setAttribute('aria-label', `重新获取 ${host.name} 的公网 IP 与位置`);
-        relocate.addEventListener('click', () => void this.refreshLocation(host, relocate));
-        if (!host.jumpHostId) location.append(relocate);
-        const connect = document.createElement('button'); connect.className = 'home-button connect-host'; connect.textContent = '连接'; connect.type = 'button';
+        if (!rdp && !host.jumpHostId) {
+          const relocate = document.createElement('button'); relocate.type = 'button'; relocate.className = 'host-location-refresh';
+          relocate.innerHTML = icon('refresh'); relocate.title = '重新获取公网 IP 与位置';
+          relocate.setAttribute('aria-label', `重新获取 ${host.name} 的公网 IP 与位置`);
+          relocate.addEventListener('click', () => void this.refreshLocation(host, relocate));
+          location.append(relocate);
+        }
+        const connect = document.createElement('button'); connect.className = 'home-button connect-host'; connect.textContent = rdp ? '桌面' : '连接'; connect.type = 'button';
+        if (rdp) connect.title = '在新标签页打开远程桌面';
         connect.addEventListener('click', () => void this.connectHost(host));
         const edit = document.createElement('button'); edit.className = 'host-row-action'; edit.textContent = '编辑'; edit.type = 'button'; edit.setAttribute('aria-label', `编辑 ${host.name}`);
         edit.addEventListener('click', () => this.openEditor(host));
         const remove = document.createElement('button'); remove.className = 'host-row-action delete'; remove.textContent = '×'; remove.type = 'button'; remove.setAttribute('aria-label', `删除 ${host.name}`);
         remove.addEventListener('click', async () => {
-          if (!confirm(`删除主机「${host.name}」及保存的凭据？此操作不会删除服务器。`)) return;
+          if (!confirm(`删除主机「${host.name}」${rdp ? '' : '及保存的凭据'}？此操作不会删除服务器。`)) return;
           remove.disabled = true;
           try { await removeHost(host.id); await this.refresh(); }
           catch (error) { this.notice(error instanceof Error ? error.message : '删除失败。'); remove.disabled = false; }
@@ -586,7 +615,7 @@ export class Dashboard {
     this.notice(`正在重新获取 ${host.name} 的公网 IP 与位置…`);
     try {
       const updated = await refreshHostLocation(host.id);
-      this.setHosts(this.hosts.map((item) => item.id === updated.id ? updated : item));
+      this.replaceHost(updated);
       if (updated.location) {
         const place = updated.location.city || updated.location.region || updated.location.country;
         this.notice(`已定位 ${host.name}：${place}${updated.location.ip ? ` · ${updated.location.ip}` : ''}`);
@@ -599,6 +628,10 @@ export class Dashboard {
 
   private async connectHost(host: CloudHost): Promise<void> {
     if (this.busy) return;
+    if (host.protocol === 'rdp') {
+      window.open('/rdp.html#' + encodeURIComponent(host.id), '_blank', 'noopener,noreferrer');
+      return;
+    }
     this.busy = true; this.root.setAttribute('aria-busy', 'true');
     this.notice(`正在读取 ${host.name} 的连接凭据…`);
     try { await this.actions.connect(host); this.openWorkspace(); this.get('#home-notice').hidden = true; }
@@ -612,25 +645,43 @@ export class Dashboard {
     this.editing = host; this.form.reset();
     (this.field('privateKeyFile') as HTMLInputElement).setCustomValidity('');
     this.get('#host-dialog-title').textContent = host ? '编辑主机' : '添加主机';
+    this.field('protocol').value = host?.protocol ?? 'ssh';
+    this.field('protocol').disabled = Boolean(host);
     for (const name of ['name', 'group', 'host', 'port', 'username', 'authMethod', 'fingerprint', 'initialCommand', 'termType', 'encoding'] as const) {
       if (host) this.field(name).value = String(host[name]);
     }
     if (host?.keychainId) this.field('authMethod').value = 'keychain';
     fillJumpHosts(this.field('jumpHostId') as HTMLSelectElement, this.hosts, host?.jumpHostId, host?.id);
-    this.updateRouteNotice();
     fillKeychainSelect(this.field('keychainId') as HTMLSelectElement, this.actions.keychain.keys, host?.keychainId ?? '');
     this.root.querySelectorAll('.credential-help').forEach((node) => { node.textContent = host ? '留空保留已保存的凭据；切换认证方式时需填写新凭据。' : '凭据仅由 Worker 加密后存入 D1。'; });
     const groups = this.get('#host-groups'); groups.replaceChildren();
     for (const group of new Set(this.hosts.map((item) => item.group))) {
       const option = document.createElement('option'); option.value = group; groups.append(option);
     }
-    this.get('#host-form-error').hidden = true;
-    this.updateCredentialFields(); this.dialog.showModal(); this.field('name').focus();
+    this.updateProtocolFields(); this.dialog.showModal(); this.field('name').focus();
   }
 
   private closeEditor(): void { if (!this.busy) this.dialog.close(); }
+  private get isRdp(): boolean { return this.field('protocol').value === 'rdp'; }
+  private updateProtocolFields(): void {
+    const rdp = this.isRdp;
+    const sshOptions = this.get<HTMLFieldSetElement>('.host-ssh-options');
+    sshOptions.hidden = sshOptions.disabled = rdp;
+    this.get('#cloud-username-label').textContent = rdp ? 'RDP 用户名' : 'SSH 用户名';
+    (this.field('username') as HTMLInputElement).placeholder = rdp ? 'Administrator 或 DOMAIN\\user' : '';
+    this.get('#test-cloud-host').hidden = rdp;
+    this.get('#host-form-error').hidden = true;
+    if (!rdp) this.updateCredentialFields();
+    this.updateRouteNotice();
+  }
+
   private updateRouteNotice(): void {
-    this.get('.host-form-disclosure').textContent = this.field('jumpHostId').value
+    const notice = this.get('.host-form-disclosure');
+    if (this.isRdp) {
+      notice.textContent = '请填写 Worker 可直连的公网地址。Windows 需支持网络级别身份验证（NLA）。用户名可填本地账号或 DOMAIN\\user。保存后点击「桌面」，在新标签页输入密码。密码不会保存。';
+      return;
+    }
+    notice.textContent = this.field('jumpHostId').value
       ? '目标可填写内网 IP 或域名。由跳板机解析，不查询目标的公网位置。'
       : '直连会查询公网 IP 和位置。要使用跳板，请先直连跳板机并核对、记住指纹。';
   }
@@ -655,7 +706,7 @@ export class Dashboard {
   }
 
   private async test(): Promise<void> {
-    if (this.busy || !this.form.reportValidity()) return;
+    if (this.busy || this.isRdp || !this.form.reportValidity()) return;
     const value = (name: string) => this.field(name).value;
     const selection = value('authMethod');
     const method: 'password' | 'publickey' = selection === 'password' ? 'password' : 'publickey';
@@ -667,7 +718,7 @@ export class Dashboard {
     this.busy = true;
     const testButton = this.get<HTMLButtonElement>('#test-cloud-host');
     const saveButton = this.get<HTMLButtonElement>('#save-cloud-host');
-    testButton.disabled = true; saveButton.disabled = true;
+    testButton.disabled = true; saveButton.disabled = true; this.field('protocol').disabled = true;
     testButton.textContent = '测试中…';
     this.get('#host-form-error').hidden = true;
     try {
@@ -698,19 +749,21 @@ export class Dashboard {
     } finally {
       this.busy = false;
       testButton.disabled = false; saveButton.disabled = false;
+      this.field('protocol').disabled = Boolean(this.editing);
       testButton.textContent = '测试连接';
     }
   }
 
-  private async save(): Promise<void> {
-    if (this.busy || !this.form.reportValidity()) return;
-    this.busy = true;
-    const button = this.get<HTMLButtonElement>('#save-cloud-host'); button.disabled = true; button.textContent = '加密保存中…';
+  private hostInput(): HostInput {
     const value = (name: string) => this.field(name).value;
+    const common = {
+      name: value('name'), group: value('group'), host: value('host').trim(), port: Number(value('port')), username: value('username').trim(),
+    };
+    if (this.isRdp) return { ...common, protocol: 'rdp', authMethod: 'password' };
     const input: HostInput = {
+      ...common,
       jumpHostId: value('jumpHostId'),
-      name: value('name'), group: value('group'), host: value('host').trim(), port: Number(value('port')),
-      username: value('username').trim(), authMethod: value('authMethod') === 'password' ? 'password' : 'publickey',
+      authMethod: value('authMethod') === 'password' ? 'password' : 'publickey',
       fingerprint: value('fingerprint').trim(), initialCommand: value('initialCommand'), termType: value('termType'), encoding: value('encoding'),
     };
     if (value('authMethod') === 'keychain') input.keychainId = value('keychainId');
@@ -723,12 +776,22 @@ export class Dashboard {
       const passphrase = value('keyPassphrase');
       if (passphrase || input.privateKey !== undefined) input.keyPassphrase = passphrase;
     }
+    return input;
+  }
+
+  private async save(): Promise<void> {
+    if (this.busy || !this.form.reportValidity()) return;
+    this.busy = true;
+    this.field('protocol').disabled = true;
+    const button = this.get<HTMLButtonElement>('#save-cloud-host'); button.disabled = true; button.textContent = '加密保存中…';
     try {
-      await saveHost(input, this.editing?.id);
+      await saveHost(this.hostInput(), this.editing?.id);
       this.dialog.close(); await this.refresh();
     } catch (error) {
-      this.get('#host-form-error').textContent = error instanceof Error ? error.message : '保存失败。';
-      this.get('#host-form-error').hidden = false;
-    } finally { this.busy = false; button.disabled = false; button.textContent = '加密保存'; }
+      this.showFormResult(error instanceof Error ? error.message : '保存失败。', false);
+    } finally {
+      this.busy = false; button.disabled = false; button.textContent = '加密保存';
+      this.field('protocol').disabled = Boolean(this.editing);
+    }
   }
 }

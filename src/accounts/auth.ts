@@ -7,19 +7,24 @@ import { githubAccount } from './github-auth.ts';
 import { workspaceState, type WorkspaceState } from './workspace.ts';
 
 export interface WorkspaceAccount { id: string; username: string }
+export interface WorkspaceSession { account: WorkspaceAccount; expiresAt: number }
 const resolvers = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
 
 export async function currentAccount(request: Request, env: Env): Promise<WorkspaceAccount> {
+  return (await currentSession(request, env)).account;
+}
+
+export async function currentSession(request: Request, env: Env): Promise<WorkspaceSession> {
   const provider = authProvider(env);
   const workspace = await workspaceState(env);
   if (workspace.authProvider !== provider) throw new APIError('登录方式切换尚未完成，请重新部署。', 503);
   const identity = provider === 'github'
     ? await githubAccount(request, env, workspace.authRevision) : await accessAccount(request, env, workspace);
   // 登录身份只用于展示；所有获准身份始终进入 D1 中固定的同一个管理员工作区。
-  return { id: workspace.accountId, username: identity.username };
+  return { account: { id: workspace.accountId, username: identity.username }, expiresAt: identity.expiresAt };
 }
 
-async function accessAccount(request: Request, env: Env, workspace: WorkspaceState): Promise<{ username: string }> {
+async function accessAccount(request: Request, env: Env, workspace: WorkspaceState): Promise<{ username: string; expiresAt: number }> {
   if (!env.ACCESS_AUD || !/^[a-z0-9-]+\.cloudflareaccess\.com$/.test(env.ACCESS_TEAM_DOMAIN ?? '')) {
     throw new APIError('管理员尚未配置 Zero Trust Access。', 503);
   }
@@ -38,7 +43,7 @@ async function accessAccount(request: Request, env: Env, workspace: WorkspaceSta
     });
     if (typeof payload.sub !== 'string' || typeof payload.email !== 'string'
       || typeof payload.iat !== 'number' || payload.iat < workspace.accessNotBefore) throw new Error('Missing identity');
-    return { username: payload.email };
+    return { username: payload.email, expiresAt: payload.exp! * 1000 };
   } catch {
     throw new APIError('Access 登录已失效，请重新登录。', 401);
   }

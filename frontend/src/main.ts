@@ -789,10 +789,12 @@ function profileKey(profile: SavedProfile): string {
   return profile.id || historyKey(profile.host, profile.port, profile.username, profile.jumpHostId);
 }
 
-async function loadProfiles(): Promise<SavedProfile[]> {
+async function loadProfiles(): Promise<void> {
   const saved = await listHosts();
-  hostKeys = Object.fromEntries(saved.filter((host) => host.fingerprint).map((host) => [host.id, host.fingerprint]));
-  return saved;
+  // 仅总览展示全部协议。终端历史、指纹和凭据只接收 SSH 主机。
+  profiles = saved.filter((host) => host.protocol !== 'rdp');
+  hostKeys = Object.fromEntries(profiles.filter((host) => host.fingerprint).map((host) => [host.id, host.fingerprint]));
+  dashboard?.setHosts(saved);
 }
 
 async function persistHistoryMutation(mutation: HistoryMutation): Promise<HistoryMutationResult> {
@@ -805,7 +807,7 @@ async function persistHistoryMutation(mutation: HistoryMutation): Promise<Histor
       const profile = profiles.find((host) => profileKey(host) === mutation.target);
       if (profile) await removeHost(profile.id);
     }
-    profiles = await loadProfiles();
+    await loadProfiles();
     return { persisted: true, applied: true, savedId };
   } catch {
     return { persisted: false, applied: false };
@@ -818,7 +820,7 @@ async function replaceRememberedHostKey(target: string, fingerprint: string): Pr
   if (!profile) return;
   try {
     await saveHost({ ...profile, fingerprint }, profile.id);
-    profiles = await loadProfiles();
+    await loadProfiles();
   } catch {
     toast(bilingual('当前连接已接受指纹，但云端保存失败。', 'Fingerprint accepted for this session, but cloud saving failed.'), 'error');
   }
@@ -970,6 +972,7 @@ function validateConnectForm(): string | null {
 }
 
 async function applyProfile(profile: SavedProfile): Promise<void> {
+  if (profile.protocol === 'rdp') throw new Error(bilingual('请从主机总览打开远程桌面。', 'Open Remote Desktop from the host dashboard.'));
   const loadGeneration = ++historyPasswordLoadGeneration;
   const context = profileKey(profile);
   clearCredentials();
@@ -1096,7 +1099,6 @@ async function deleteProfile(id: string): Promise<void> {
 
 function renderProfiles(): void {
   fillJumpHosts(ui.jumpHost, profiles, ui.jumpHost.value, ui.profileId.value, currentLanguage === 'en');
-  dashboard?.setHosts(profiles);
   ui.profileList.replaceChildren();
   ui.profileCount.textContent = String(profiles.length);
   if (profiles.length === 0) {
@@ -1189,6 +1191,7 @@ async function persistDetectedSystem(system: HostSystemInfo): Promise<void> {
   try {
     const updated = await updateHostSystem(profile.id, system);
     profiles = profiles.map((item) => item.id === updated.id ? { ...item, ...updated } : item);
+    dashboard?.replaceHost(updated);
     renderProfiles();
   } catch {
     toast(bilingual('系统信息已探测，但无法保存到主机记录。', 'System information was detected but could not be saved.'), 'error');
@@ -2416,9 +2419,8 @@ async function initialize(): Promise<void> {
       toast(bilingual('已填入命令编辑器，确认后再发送。', 'Added to the command editor. Review before sending.'), 'info');
     }, () => dashboard?.openWorkspace(), () => dashboard?.showSnippets()),
     refresh: async () => {
-      profiles = await loadProfiles();
+      await loadProfiles();
       renderProfiles();
-      return profiles;
     },
     connect: async (host) => {
       await applyProfile(host);

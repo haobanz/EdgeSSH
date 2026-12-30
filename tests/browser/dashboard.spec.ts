@@ -115,6 +115,73 @@ test('主机列表编辑打开正确弹窗并回填资料', async ({ page }) => 
   await expect(editor).toBeVisible();
 });
 
+test('RDP 仅保存连接资料，独立打开桌面并隔离 SSH 凭据与主机列表', async ({ page, context }) => {
+  await dashboardFixture(page);
+  await expect(page.locator('#host-list')).toContainText(host.name);
+  const input = {
+    protocol: 'rdp', name: 'Windows', group: '个人', host: 'win.example.com',
+    port: 3389, username: 'DOMAIN\\user', authMethod: 'password',
+  };
+  const desktop = { ...host, ...input, id: 'win-1', initialCommand: '', fingerprint: '', location: null, hasCredential: false };
+  const writes: unknown[] = [];
+  const sshRequests: string[] = [];
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname;
+    if (path.endsWith('/credentials') || path === '/api/session') sshRequests.push(path);
+  });
+  await page.route('**/api/hosts', route => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: { hosts: [host, desktop] } });
+    writes.push(route.request().postDataJSON());
+    return route.fulfill({ json: { host: desktop } });
+  });
+  await context.route('**/rdp.html*', route => route.fulfill({ body: '<html></html>', contentType: 'text/html' }));
+
+  await page.getByRole('button', { name: '＋ 添加主机', exact: true }).click();
+  const form = page.locator('#cloud-host-form');
+  const protocol = form.getByLabel('连接协议');
+  await expect(protocol).toHaveValue('ssh');
+  await form.locator('[name=password]').fill('ssh-only');
+  await form.locator('[name=jumpHostId]').selectOption(host.id);
+  await protocol.selectOption('rdp');
+  await expect(form.getByLabel('端口')).toHaveValue('3389');
+  await expect(form.locator('[name=password]')).toBeHidden();
+  await expect(form.locator('[name=jumpHostId]')).toBeDisabled();
+  await expect(form.locator('#test-cloud-host')).toBeHidden();
+  await form.getByLabel('名称').fill(input.name);
+  await form.getByLabel('主机地址').fill(input.host);
+  await form.getByLabel('RDP 用户名').fill(input.username);
+  await form.locator('#save-cloud-host').click();
+
+  const row = page.locator('.host-row').filter({ hasText: input.name });
+  await expect(row).toContainText('RDP 远程桌面');
+  expect(writes).toEqual([input]);
+  await expect(row.locator('.host-location-refresh')).toHaveCount(0);
+  await row.getByRole('button', { name: '编辑 Windows' }).click();
+  await expect(protocol).toBeDisabled();
+  await expect(protocol).toHaveValue('rdp');
+  await expect(form.getByLabel('RDP 用户名')).toHaveValue(input.username);
+  await form.getByRole('button', { name: '取消' }).click();
+  await page.getByRole('button', { name: '＋ 添加主机', exact: true }).click();
+  await expect(protocol).toBeEnabled();
+  await expect(protocol).toHaveValue('ssh');
+  await expect(form.getByLabel('端口')).toHaveValue('22');
+  await expect(form.locator('[name=password]')).toHaveValue('');
+  for (const selector of ['#files-host', '.forward-page select[name=host]', '#jump-host', '#cloud-host-form select[name=jumpHostId]']) {
+    await expect(page.locator(selector).locator('option[value=alpha]')).toHaveCount(1);
+    await expect(page.locator(selector).locator('option[value=win-1]')).toHaveCount(0);
+  }
+  await form.getByRole('button', { name: '取消' }).click();
+  await expect(page.locator('#profile-list')).toContainText(host.name);
+  await expect(page.locator('#profile-list')).not.toContainText(input.name);
+  const opened = context.waitForEvent('page');
+  await row.getByRole('button', { name: '桌面' }).click();
+  const tab = await opened;
+  await expect(tab).toHaveURL(new URL('/rdp.html#win-1', page.url()).href);
+  expect(await tab.evaluate(() => window.opener === null)).toBe(true);
+  await expect(page.locator('body')).toHaveAttribute('data-view', 'dashboard');
+  expect(sshRequests).toEqual([]);
+});
+
 test('未选首页配色时沿用浅色终端偏好，手动选择后独立记忆', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('workers-webssh.theme', 'light'));
   await dashboardFixture(page);
