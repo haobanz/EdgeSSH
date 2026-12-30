@@ -1,5 +1,7 @@
-import { tlsClient, equal } from './tls.mjs';
+import { tlsClient, equal, recordReader } from './tls.mjs';
 import { getRequest, checkConfirm, response, join } from './path.mjs';
+import { relayError } from './diagnostics.mjs';
+
 let pending = null;
 let live = null;
 
@@ -26,6 +28,8 @@ export class RdpSocket extends EventTarget {
   #confirm = new Uint8Array();
   #mode = 'path';
   #timer;
+  #desktopSetup = false;
+  #records = recordReader((record) => this.#processRecord(record));
   #lastReply = 0;
   #closed = false;
   constructor() {
@@ -58,7 +62,7 @@ export class RdpSocket extends EventTarget {
           this.#stage('heartbeat');
           return;
         }
-        if (!(data instanceof ArrayBuffer)) throw Error('BINARY');
+        if (!(data instanceof ArrayBuffer)) throw Error('PROTOCOL');
         this.#receive(new Uint8Array(data));
       } catch (e) {
         this.#fail(e.message);
@@ -76,7 +80,7 @@ export class RdpSocket extends EventTarget {
           reason: 'session closed',
         }),
       );
-      this.#stage('socket-closed', e.reason === 'Session expired' ? 'EXPIRED' : 'CLOSED');
+      this.#stage('socket-closed', relayError(e.reason));
     };
   }
   get readyState() {
@@ -101,6 +105,12 @@ export class RdpSocket extends EventTarget {
     if (this.#closed) return;
     const code = [
       'HEARTBEAT',
+      'TLS_RECORD',
+      'TLS_INPUT',
+      'TLS_PACKET',
+      'TLS_WRITE',
+      'TLS_READ',
+      'TLS_INTERNAL',
       'NETWORK',
       'PATH_INVALID',
       'TLS_CERT_REJECTED',
@@ -111,7 +121,7 @@ export class RdpSocket extends EventTarget {
       'THROTTLE',
     ].includes(reason)
       ? reason
-      : 'TRANSPORT_' + this.#mode.toUpperCase();
+      : 'PROTOCOL';
     this.#stage('failure', code);
     this.close();
     this.dispatchEvent(new Event('error'));
@@ -148,6 +158,19 @@ export class RdpSocket extends EventTarget {
         return;
       }
       if (this.#mode !== 'active') throw Error('PROTOCOL');
+      // TPKT + X.224 Data TPDU marks the switch from CredSSP to RDP setup.
+      if (
+        !this.#desktopSetup &&
+        chunk.length >= 7 &&
+        chunk[0] === 3 &&
+        chunk[1] === 0 &&
+        chunk[4] === 2 &&
+        chunk[5] === 0xf0 &&
+        chunk[6] === 0x80
+      ) {
+        this.#desktopSetup = true;
+        this.#stage('setup');
+      }
       for (let i = 0; i < chunk.length; i += 16384) {
         this.#tls.send(chunk.subarray(i, i + 16384));
         this.#write(this.#tls.flush());
@@ -168,22 +191,24 @@ export class RdpSocket extends EventTarget {
       return;
     }
     if (this.#mode === 'path') throw Error('PROTOCOL');
-    for (let i = 0; i < b.length; i += 8192) {
-      this.#tls.push(b.subarray(i, i + 8192));
-      this.#write(this.#tls.flush());
-      if (this.#mode === 'tls' && this.#tls.ready()) {
-        const peer = this.#tls.cert();
-        if (!equal(this.#tls.observed(), this.#pin)) throw Error('PROOF');
-        this.#mode = 'active';
-        this.#stage('verified');
-        this.#plain(response(this.#confirm, peer, this.#destination));
-      }
-      if (this.#mode === 'active') {
-        while (true) {
-          const p = this.#tls.plain();
-          if (!p.length) break;
-          this.#plain(p);
-        }
+    this.#records(b);
+  }
+  #processRecord(record) {
+    if (this.#closed) return;
+    this.#tls.push(record);
+    this.#write(this.#tls.flush());
+    if (this.#mode === 'tls' && this.#tls.ready()) {
+      const peer = this.#tls.cert();
+      if (!equal(this.#tls.observed(), this.#pin)) throw Error('PROOF');
+      this.#mode = 'active';
+      this.#stage('verified');
+      this.#plain(response(this.#confirm, peer, this.#destination));
+    }
+    if (this.#mode === 'active') {
+      while (true) {
+        const p = this.#tls.plain();
+        if (!p.length) break;
+        this.#plain(p);
       }
     }
   }
@@ -194,6 +219,12 @@ export class RdpSocket extends EventTarget {
 export function probeCertificate(url, tlsModule) {
   return new Promise((resolve, reject) => {
     const tls = tlsClient(tlsModule);
+    const records = recordReader((record) => {
+      tls.push(record);
+      if (tls.ready()) throw Error('PROOF');
+      const out = tls.flush();
+      if (out.length) wire.send(out);
+    });
     const wire = new WebSocket(url);
     wire.binaryType = 'arraybuffer';
     const timer = setTimeout(() => finish('TIMEOUT'), 16000);
@@ -207,11 +238,11 @@ export function probeCertificate(url, tlsModule) {
     }
     wire.onopen = () =>
       wire.send(Uint8Array.of(3, 0, 0, 19, 14, 224, 0, 0, 0, 0, 0, 1, 0, 8, 0, 11, 0, 0, 0));
-    wire.onclose = (e) => finish(e.reason === 'NLA required' ? 'NLA_REQUIRED' : 'NETWORK');
+    wire.onclose = (e) => finish(relayError(e.reason));
     wire.onerror = () => finish('NETWORK');
     wire.onmessage = ({ data }) => {
       try {
-        if (!(data instanceof ArrayBuffer)) throw Error('BINARY');
+        if (!(data instanceof ArrayBuffer)) throw Error('PROTOCOL');
         const b = new Uint8Array(data);
         if (confirm.length < 19) {
           confirm = join(confirm, b);
@@ -221,12 +252,7 @@ export function probeCertificate(url, tlsModule) {
           wire.send(tls.flush());
           return;
         }
-        for (let i = 0; i < b.length; i += 8192) {
-          tls.push(b.subarray(i, i + 8192));
-          if (tls.ready()) throw Error('PROOF');
-          const out = tls.flush();
-          if (out.length) wire.send(out);
-        }
+        records(b);
       } catch (error) {
         if (error.message === 'TLS_CERT_REJECTED') {
           const digest = tls.observed();

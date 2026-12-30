@@ -3,21 +3,23 @@ import {
   credentialsCallback,
   enableCredssp,
   init,
+  gfxH264,
   legacyGraphics,
 } from '@devolutions/iron-remote-desktop-rdp';
+
+import { classifyIronError } from './diagnostics.mjs';
 
 const { SessionBuilder, DesktopSize, InputTransaction, DeviceEvent } = Backend;
 let initialized;
 
-// Do not pass through native backtraces or server-controlled error strings.
-function safeCode(stage, error) {
-  let kind;
+// Prepare the second, larger WebAssembly module before asking for a password.
+export async function prepareClient() {
+  initialized ??= init('error');
   try {
-    kind = error?.kind?.();
+    await initialized;
   } catch {
-    // A failed Wasm module may no longer expose its error value.
+    throw Error('RDP_INIT');
   }
-  return 'RDP_' + stage + (Number.isInteger(kind) ? '_' + kind : '');
 }
 
 export function account(name) {
@@ -34,6 +36,7 @@ export async function openSession({
   username,
   password,
   resolution,
+  graphics,
   onStatus = () => {},
 }) {
   let session;
@@ -42,8 +45,7 @@ export async function openSession({
   const report = (stage, meta = {}) => onStatus(stage, meta);
   try {
     report('initializing');
-    initialized ??= init('error');
-    await initialized;
+    await prepareClient();
     phase = 'CONNECT';
     report('connecting');
     const builder = new SessionBuilder()
@@ -56,14 +58,15 @@ export async function openSession({
       .setCursorStyleCallback(() => {})
       .extension(enableCredssp(true))
       .extension(credentialsCallback(() => ({ ...account(username), password })))
-      .extension(legacyGraphics(true));
+      .extension(gfxH264(false))
+      .extension(legacyGraphics(graphics !== 'modern'));
     try {
       session = await builder.connect();
     } finally {
       builder.free();
     }
   } catch (error) {
-    const code = safeCode(phase, error);
+    const code = classifyIronError(error, phase);
     report('error', { code });
     throw new Error(code);
   } finally {
@@ -74,7 +77,7 @@ export async function openSession({
     const requested = closed;
     closed = true;
     session.free();
-    if (error && !requested) report('error', { code: safeCode('STREAM', error) });
+    if (error && !requested) report('error', { code: classifyIronError(error, 'STREAM') });
     else report('closed');
   }
   let width, height, running;
@@ -85,7 +88,7 @@ export async function openSession({
     running = session.run();
   } catch (error) {
     finish(error);
-    throw new Error(safeCode('STREAM', error));
+    throw new Error('RDP_STREAM');
   }
   running.then(
     (result) => {
@@ -102,8 +105,8 @@ export async function openSession({
       // Both addEvent and applyInputs take ownership of their arguments.
       for (const event of events) tx.addEvent(event);
       session.applyInputs(tx);
-    } catch (error) {
-      throw new Error(safeCode('INPUT', error));
+    } catch {
+      report('error', { code: 'RDP_INPUT' });
     }
   }
   return {
@@ -116,8 +119,8 @@ export async function openSession({
         } finally {
           session.shutdown();
         }
-      } catch (error) {
-        throw new Error(safeCode('CLOSE', error));
+      } catch {
+        // The transport may have already been closed by the server.
       }
     },
     mouse(x, y, down, button = 0) {

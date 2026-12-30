@@ -1,6 +1,7 @@
 import { listHosts } from '../cloud-api';
 import { configure, stopTransport, probeCertificate } from './socket.mjs';
-import { openSession } from './iron-session.mjs';
+import { describeError } from './diagnostics.mjs';
+import { openSession, prepareClient } from './iron-session.mjs';
 import { bindInputs } from './input.mjs';
 
 const $ = (sel) => document.querySelector(sel);
@@ -8,24 +9,11 @@ const canvas = $('canvas');
 const status = $('#status');
 const password = $('#password');
 const verify = $('#verify');
-const errors = {
-  TLS_CERT_INVALID: '证书无效或已过期，请检查服务器证书和本机时间。',
-  TLS_CERT_REJECTED: '连接时服务器证书发生变化，已阻止登录。请重新核对指纹。',
-  PROOF: '服务器证书验证失败，已阻止登录。',
-  NLA_REQUIRED: '服务器未启用兼容的网络级别身份验证（NLA）。',
-  TIMEOUT: '连接超时，请检查远程桌面服务、地址和端口。',
-  NETWORK: '无法连接远程桌面，请检查登录状态、地址、端口和防火墙。',
-  HEARTBEAT: '未收到心跳响应，连接已中断。',
-  EXPIRED: '登录已过期，请返回主机列表重新验证。',
-  CLOSED: '远程桌面已断开。',
-  RDP_CONNECT_1: 'Windows 密码错误。',
-  RDP_CONNECT_2: 'Windows 登录失败，请核对用户名、域和密码。',
-  RDP_CONNECT_3: 'Windows 拒绝访问，请检查远程登录权限。',
-  RDP_CONNECT_6: 'RDP 协议协商失败，请检查服务器的 NLA 和 TLS 设置。',
-  WASM: '桌面组件加载失败，请刷新页面并使用支持 WebAssembly 的浏览器。',
-  STORAGE: '浏览器禁止存储证书指纹，请允许本站使用本地存储后重试。',
-  HOST: '未找到这台 RDP 主机，请返回主机列表重新选择。',
-};
+let phase = 'HOSTS';
+function step(name, message) {
+  phase = name;
+  status.textContent = message;
+}
 let session,
   unbind,
   timeout,
@@ -44,7 +32,7 @@ function finish(code = 'CLOSED') {
   canvas.width = 0;
   $('section').hidden = false;
   $('#retry').hidden = code === 'HOST';
-  status.textContent = errors[code] || '连接失败，请检查服务器、登录凭据和证书后重试。';
+  status.textContent = code === 'CLOSED' ? '远程桌面已断开。' : describeError(phase, code);
   status.classList.toggle('error', code !== 'CLOSED');
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
 }
@@ -78,10 +66,15 @@ async function start() {
   endpoint.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
   endpoint.search = new URLSearchParams({ host: id, updatedAt: String(updatedAt) });
   const url = endpoint.href;
-  status.textContent = '正在读取服务器证书…';
-  const tlsModule = await WebAssembly.compileStreaming(fetch('/rdp/tls.wasm')).catch(() => {
-    throw Error('WASM');
-  });
+  step('LOAD', '正在加载远程桌面组件…');
+  const [tlsModule] = await Promise.all([
+    WebAssembly.compileStreaming(fetch('/rdp/tls.wasm')).catch(() => {
+      throw Error('WASM');
+    }),
+    prepareClient(),
+  ]);
+  if (done) return;
+  step('PROBE', '正在读取服务器证书…');
   const pin = await probeCertificate(url, tlsModule);
   if (done) return;
   const fingerprint = Array.from(pin, (b) => b.toString(16).toUpperCase().padStart(2, '0')).join(':');
@@ -127,7 +120,7 @@ async function start() {
     }
     password.disabled = true;
     $('form').hidden = $('#certificate').hidden = true;
-    status.textContent = '正在建立加密连接…';
+    step('WS', '正在连接远程桌面中继…');
     timeout = setTimeout(() => finish('TIMEOUT'), 45000);
     let size;
     try {
@@ -138,7 +131,10 @@ async function start() {
         tlsModule,
         onStage(stage, code) {
           if (done) return;
-          if (stage === 'verified') status.textContent = '证书已通过验证，正在登录 Windows…';
+          if (stage === 'websocket') step('X224', '正在协商远程桌面协议…');
+          if (stage === 'x224') step('TLS', '正在验证加密连接…');
+          if (stage === 'verified') step('NLA', '证书已通过验证，正在登录 Windows…');
+          if (stage === 'setup') step('SETUP', '正在建立桌面会话…');
           if (stage === 'failure' || stage === 'socket-closed') finish(code);
         },
       });
@@ -148,9 +144,13 @@ async function start() {
         url,
         username,
         password: password.value,
+        graphics: $('#graphics').value,
         resolution: $('#resolution').value.split('x').map(Number),
         onStatus(stage, meta) {
-          if (stage === 'connected') size = meta;
+          if (stage === 'connected') {
+            size = meta;
+            phase = 'DISPLAY';
+          }
           if (stage === 'closed' || stage === 'error') finish(meta.code);
         },
       });
@@ -164,7 +164,11 @@ async function start() {
       $('section').hidden = true;
       $('nav').hidden = canvas.hidden = false;
       $('#label').textContent = name + ' · ' + size.width + ' × ' + size.height;
-      unbind = bindInputs(canvas, session, size.width, size.height);
+      try {
+        unbind = bindInputs(canvas, session, size.width, size.height);
+      } catch {
+        finish('RDP_INPUT');
+      }
     } catch (error) {
       finish(error.message);
     }

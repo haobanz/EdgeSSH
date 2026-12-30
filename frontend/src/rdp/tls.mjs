@@ -43,7 +43,11 @@ export function tlsClient(mod) {
     const n = e.io(op, b?.length ?? 0);
     if (n === -12) throw Error('TLS_CERT_INVALID');
     if (n === -10) throw Error('TLS_CERT_REJECTED');
-    assert(n >= 0, 'TLS operation ' + op + ' returned ' + n);
+    if (n === -5) throw Error('TLS_INPUT');
+    if (n === -6) throw Error('TLS_PACKET');
+    if (n === -7 || n === -9) throw Error('TLS_WRITE');
+    if (n === -8) throw Error('TLS_READ');
+    assert(n >= 0, 'TLS_INTERNAL');
     return new Uint8Array(e.memory.buffer, e.output(), n).slice();
   };
   return {
@@ -62,3 +66,30 @@ export function tlsClient(mod) {
   };
 }
 export const equal = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+
+// WebSocket message boundaries are unrelated to TLS records. Feed rustls one
+// complete record at a time so its plaintext can be drained before the next one.
+export function recordReader(consume) {
+  const record = new Uint8Array(5 + 18432);
+  let used = 0;
+  let size = 5;
+  return (chunk) => {
+    let offset = 0;
+    while (offset < chunk.length) {
+      const take = Math.min(size - used, chunk.length - offset);
+      record.set(chunk.subarray(offset, offset + take), used);
+      used += take;
+      offset += take;
+      if (used < size) continue;
+      if (size === 5) {
+        const length = record[3] * 256 + record[4];
+        if (length === 0 || length > record.length - 5) throw Error('TLS_RECORD');
+        size += length;
+        continue;
+      }
+      consume(record.subarray(0, size));
+      used = 0;
+      size = 5;
+    }
+  };
+}

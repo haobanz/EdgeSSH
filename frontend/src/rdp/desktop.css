@@ -197,3 +197,5 @@ body:has(canvas:not([hidden])) main {
     font-size: 0;
   }
 }
+
+#status { white-space: pre-line; }

@@ -29,3 +29,9 @@ finally { $sha.Dispose() }
 - 每 20 秒发送一次心跳。登录凭据到期、网络中断、长时间挂起标签页或平台重启都可能导致连接关闭。重新验证后从主机列表打开桌面。[Cloudflare WebSocket 说明](https://developers.cloudflare.com/network/websockets/)
 - 建议使用桌面版 Chromium。当前版本以画面、键盘和鼠标为主，未提供剪贴板、音频和磁盘重定向。企业域策略、特殊登录要求及真实 Windows 版本兼容性须按目标环境验证。
 - 客户端使用 [IronRDP](https://github.com/Devolutions/IronRDP) 的 @devolutions/iron-remote-desktop-rdp 0.9.0，按 [Apache-2.0](../LICENSE) 使用。构建时将内嵌 Wasm 拆成同源资源，并在客户端模块内接入 EdgeSSH WebSocket 适配器。浏览器 TLS 模块的源码、构建和测试见 [rdp-tls](../rdp-tls/README.md)。
+
+## 连接后画面闪退
+
+默认使用经典位图。若已进入桌面又断开，可在重新连接时选择「现代图形（RDPGFX）」。该模式会协商服务器支持的图形能力。页面不会自动重试 Windows 登录。
+
+如果仍然失败，请只反馈页面显示的诊断码。例子中，`DISPLAY_TLS_INPUT` 表示桌面建立后读取加密数据失败，`DISPLAY_RDP_GRAPHICS` 表示图形处理出错，`NLA_WIN_LOCKED` 表示 Windows 明确返回账号已锁定。看到账号锁定提示时请停止重试。诊断码不会包含用户名、地址、密码或服务器返回的原始错误文本。
