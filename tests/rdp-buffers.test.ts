@@ -66,10 +66,18 @@ function transport(t: TestContext) {
   t.mock.method(WebAssembly, 'Instance', function () {
     return { exports: api };
   });
-  t.mock.method(globalThis, 'WebSocket', function () {
-    return wire;
+  // Node 22.12 exposes WebSocket lazily. Mock the global without assuming
+  // that its descriptor already contains a constructor.
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'WebSocket');
+  Object.defineProperty(globalThis, 'WebSocket', {
+    configurable: true,
+    value: function () { return wire; },
   });
-  t.after(stopTransport);
+  t.after(() => {
+    stopTransport();
+    if (original) Object.defineProperty(globalThis, 'WebSocket', original);
+    else Reflect.deleteProperty(globalThis, 'WebSocket');
+  });
   configure({
     destination: 'x',
     pin: new Uint8Array(32),
