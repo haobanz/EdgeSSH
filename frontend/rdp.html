@@ -50,11 +50,13 @@
             </select></label
           >
           <label>图形模式
-            <select id="graphics">
+            <select id="graphics" aria-describedby="graphics-hint">
               <option value="classic">经典位图</option>
               <option value="modern">现代图形（RDPGFX）</option>
+              <option value="smooth">流畅优先（H.264）</option>
             </select>
           </label>
+          <p id="graphics-hint" hidden>适合滚动页面和拖动窗口。浏览器或服务器不支持 H.264 时，使用常规图形模式。</p>
           <label
             >Windows 密码<input id="password" type="password" required autocomplete="off" disabled
           /></label>

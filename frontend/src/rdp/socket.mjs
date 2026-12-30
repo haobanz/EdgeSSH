@@ -131,20 +131,28 @@ export class RdpSocket extends EventTarget {
     for (let i = 0; i < b.length; i += 16384) this.#wire.send(b.subarray(i, i + 16384));
   }
   #plain(b) {
-    this.dispatchEvent(new MessageEvent('message', { data: b.slice().buffer }));
+    // Both response() and tls.plain() already own their entire ArrayBuffer.
+    this.dispatchEvent(new MessageEvent('message', { data: b.buffer }));
   }
   #queued = 0;
   #outbound = Promise.resolve();
   send(data) {
-    // Blob conversion is async. Serialize it so CredSSP and input events cannot overtake one another.
-    const item = data instanceof Blob ? data : new Blob([data]);
-    this.#queued += item.size;
-    if (this.#queued > 1048576) return this.#fail('THROTTLE');
+    let item;
+    if (data instanceof ArrayBuffer) item = new Uint8Array(data);
+    else if (ArrayBuffer.isView(data) && data.buffer instanceof ArrayBuffer)
+      item = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    else item = data instanceof Blob ? data : new Blob([data]);
+    const size = item instanceof Blob ? item.size : item.byteLength;
+    if (this.#queued + size > 1048576) return this.#fail('THROTTLE');
+    // Snapshot mutable inputs before returning to IronRDP, including views into
+    // Wasm memory. Keep them in the same queue as asynchronous Blob reads.
+    if (item instanceof Uint8Array) item = item.slice();
+    this.#queued += size;
     this.#outbound = this.#outbound
       .then(async () => {
         if (this.#closed) return;
-        const chunk = new Uint8Array(await item.arrayBuffer());
-        this.#queued -= item.size;
+        const chunk = item instanceof Blob ? new Uint8Array(await item.arrayBuffer()) : item;
+        this.#queued -= size;
         if (!this.#closed) this.#sendBytes(chunk);
       })
       .catch(() => this.#fail('PROTOCOL'));
@@ -216,8 +224,9 @@ export class RdpSocket extends EventTarget {
 
 // No credentials, CredSSP or application data on this connection. The verifier
 // records the certificate digest, then deliberately aborts the TLS handshake.
-export function probeCertificate(url, tlsModule) {
+export function probeCertificate(url, tlsModule, signal) {
   return new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
     const tls = tlsClient(tlsModule);
     const records = recordReader((record) => {
       tls.push(record);
@@ -228,8 +237,11 @@ export function probeCertificate(url, tlsModule) {
     const wire = new WebSocket(url);
     wire.binaryType = 'arraybuffer';
     const timer = setTimeout(() => finish('TIMEOUT'), 16000);
+    const cancel = () => finish('CLOSED');
+    signal?.addEventListener('abort', cancel);
     let confirm = new Uint8Array();
     function finish(error, digest) {
+      signal?.removeEventListener('abort', cancel);
       clearTimeout(timer);
       wire.onclose = wire.onerror = wire.onmessage = null;
       wire.close();

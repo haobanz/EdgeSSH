@@ -5,6 +5,7 @@ const assert = (value, msg) => {
 };
 export function tlsClient(mod) {
   let e;
+  const empty = new Uint8Array();
   const mem = () => new DataView(e.memory.buffer);
   const sys = {
     random_get(ptr, n) {
@@ -48,6 +49,8 @@ export function tlsClient(mod) {
     if (n === -7 || n === -9) throw Error('TLS_WRITE');
     if (n === -8) throw Error('TLS_READ');
     assert(n >= 0, 'TLS_INTERNAL');
+    if (n === 0) return empty;
+    // The next call reuses Wasm memory. Return an exact, independently owned buffer.
     return new Uint8Array(e.memory.buffer, e.output(), n).slice();
   };
   return {
@@ -67,29 +70,45 @@ export function tlsClient(mod) {
 }
 export const equal = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 
-// WebSocket message boundaries are unrelated to TLS records. Feed rustls one
-// complete record at a time so its plaintext can be drained before the next one.
+const headerSize = 5;
+const maxPayload = 18432;
+function recordSize(bytes, offset) {
+  const length = bytes[offset + 3] * 256 + bytes[offset + 4];
+  if (length === 0 || length > maxPayload) throw Error('TLS_RECORD');
+  return headerSize + length;
+}
+
+// Feed rustls one complete record at a time so plaintext can be drained between
+// records. The view is borrowed only for the duration of the synchronous callback.
 export function recordReader(consume) {
-  const record = new Uint8Array(5 + 18432);
+  let record;
   let used = 0;
-  let size = 5;
+  let size = headerSize;
   return (chunk) => {
     let offset = 0;
     while (offset < chunk.length) {
+      if (used === 0 && chunk.length - offset >= headerSize) {
+        const length = recordSize(chunk, offset);
+        if (length <= chunk.length - offset) {
+          consume(chunk.subarray(offset, offset + length));
+          offset += length;
+          continue;
+        }
+        size = length;
+      }
+      record ??= new Uint8Array(headerSize + maxPayload);
       const take = Math.min(size - used, chunk.length - offset);
       record.set(chunk.subarray(offset, offset + take), used);
       used += take;
       offset += take;
       if (used < size) continue;
-      if (size === 5) {
-        const length = record[3] * 256 + record[4];
-        if (length === 0 || length > record.length - 5) throw Error('TLS_RECORD');
-        size += length;
+      if (size === headerSize) {
+        size = recordSize(record, 0);
         continue;
       }
       consume(record.subarray(0, size));
       used = 0;
-      size = 5;
+      size = headerSize;
     }
   };
 }

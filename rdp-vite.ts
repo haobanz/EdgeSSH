@@ -19,7 +19,9 @@ export function ironRdp(): Plugin {
     name: 'edgessh-rdp',
     enforce: 'pre',
     transform(_, id) {
-      if (id !== file) return;
+      // Vite appends a dependency version query in dev. Apply the same socket
+      // adapter and external Wasm URL to that import as to the production build.
+      if (id !== file && !id.startsWith(file + '?v=')) return;
       return (
         "import { RdpSocket as WebSocket } from '/src/rdp/socket.mjs';\n" +
         source.replace(match[0], JSON.stringify('/' + fileName))

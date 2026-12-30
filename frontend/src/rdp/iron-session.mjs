@@ -29,6 +29,15 @@ export function account(name) {
     : { domain: name.slice(0, slash), username: name.slice(slash + 1) };
 }
 
+// IronRDP checks the actual AVC profile with WebCodecs before advertising it.
+export function graphicsOptions(mode, decoder = globalThis.VideoDecoder) {
+  const smooth = mode === 'smooth';
+  return {
+    legacy: mode !== 'modern' && !smooth,
+    h264: smooth && typeof decoder?.isConfigSupported === 'function',
+  };
+}
+
 export async function openSession({
   canvas,
   destination,
@@ -48,6 +57,7 @@ export async function openSession({
     await prepareClient();
     phase = 'CONNECT';
     report('connecting');
+    const { legacy, h264 } = graphicsOptions(graphics);
     const builder = new SessionBuilder()
       .destination(destination)
       .proxyAddress(url)
@@ -58,8 +68,8 @@ export async function openSession({
       .setCursorStyleCallback(() => {})
       .extension(enableCredssp(true))
       .extension(credentialsCallback(() => ({ ...account(username), password })))
-      .extension(gfxH264(false))
-      .extension(legacyGraphics(graphics !== 'modern'));
+      .extension(gfxH264(h264))
+      .extension(legacyGraphics(legacy));
     try {
       session = await builder.connect();
     } finally {

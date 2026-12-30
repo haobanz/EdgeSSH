@@ -42,6 +42,49 @@ export function bindInputs(canvas, session, width, height) {
   const resize = new ResizeObserver(fit);
   resize.observe(canvas.parentElement);
   fit();
+
+  let frame = null;
+  let pending = null;
+  let lastX, lastY;
+  function mouse(e, down) {
+    const box = canvas.getBoundingClientRect();
+    if (!box.width || !box.height) return;
+    const x = Math.max(0, Math.min(width - 1, Math.round(((e.clientX - box.left) * width) / box.width)));
+    const y = Math.max(0, Math.min(height - 1, Math.round(((e.clientY - box.top) * height) / box.height)));
+    if (down === undefined && x === lastX && y === lastY) return;
+    lastX = x;
+    lastY = y;
+    session.mouse(x, y, down, e.button);
+  }
+  // Send the first point immediately. During a burst, measure and send only the
+  // latest point per frame, without rescheduling the frame on each move.
+  function move(e) {
+    if (frame !== null) {
+      pending = e;
+      return;
+    }
+    pending = null;
+    frame = requestAnimationFrame(() => {
+      frame = null;
+      if (pending) move(pending);
+    });
+    mouse(e);
+  }
+  function cancelMove() {
+    if (frame !== null) cancelAnimationFrame(frame);
+    frame = pending = null;
+  }
+  function flushMove() {
+    const latest = pending;
+    cancelMove();
+    if (latest) mouse(latest);
+  }
+  function release() {
+    cancelMove();
+    lastX = lastY = undefined;
+    session.release();
+  }
+
   for (const type of ['keydown', 'keyup']) {
     canvas.addEventListener(
       type,
@@ -49,6 +92,7 @@ export function bindInputs(canvas, session, width, height) {
         const code = keys.get(e.code);
         if (!code || e.isComposing) return;
         e.preventDefault();
+        flushMove();
         session.key(code, type === 'keydown');
       },
       opts,
@@ -59,29 +103,27 @@ export function bindInputs(canvas, session, width, height) {
       type,
       (e) => {
         if (!e.isPrimary) return;
+        if (type === 'pointermove') return move(e);
+        // The button transaction already moves to its own, newer coordinates.
+        cancelMove();
         if (type === 'pointerdown') {
           canvas.focus();
           canvas.setPointerCapture(e.pointerId);
         }
-        const box = canvas.getBoundingClientRect();
-        session.mouse(
-          ((e.clientX - box.left) * width) / box.width,
-          ((e.clientY - box.top) * height) / box.height,
-          type === 'pointermove' ? undefined : type === 'pointerdown',
-          e.button,
-        );
+        mouse(e, type === 'pointerdown');
       },
       opts,
     );
   }
   canvas.addEventListener('contextmenu', (e) => e.preventDefault(), opts);
-  canvas.addEventListener('pointercancel', session.release, opts);
-  canvas.addEventListener('blur', session.release, opts);
-  window.addEventListener('blur', session.release, opts);
+  canvas.addEventListener('pointercancel', release, opts);
+  canvas.addEventListener('blur', release, opts);
+  window.addEventListener('blur', release, opts);
   canvas.addEventListener(
     'wheel',
     (e) => {
       e.preventDefault();
+      flushMove();
       if (e.deltaY) session.wheel(true, -Math.round(e.deltaY), e.deltaMode);
       if (e.deltaX) session.wheel(false, Math.round(e.deltaX), e.deltaMode);
     },
@@ -91,6 +133,7 @@ export function bindInputs(canvas, session, width, height) {
     'click',
     () => {
       canvas.focus();
+      flushMove();
       const codes = ['ControlLeft', 'AltLeft', 'Delete'].map((n) => keys.get(n));
       for (const code of codes) session.key(code, true);
       for (const code of codes.reverse()) session.key(code, false);
@@ -99,6 +142,7 @@ export function bindInputs(canvas, session, width, height) {
   );
   canvas.focus();
   return () => {
+    cancelMove();
     controller.abort();
     resize.disconnect();
   };

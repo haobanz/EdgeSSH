@@ -2,6 +2,17 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { recordReader } from '../frontend/src/rdp/tls.mjs';
 import { classifyIronError, describeError, relayError } from '../frontend/src/rdp/diagnostics.mjs';
+import { graphicsOptions } from '../frontend/src/rdp/iron-session.mjs';
+
+test('仅流畅模式请求 H.264，浏览器没有解码接口时仍可使用现代图形', () => {
+  const decoder = { isConfigSupported: async () => ({ supported: true }) };
+  assert.deepEqual(graphicsOptions('classic', decoder), { legacy: true, h264: false });
+  assert.deepEqual(graphicsOptions('modern', decoder), { legacy: false, h264: false });
+  assert.deepEqual(graphicsOptions('smooth', decoder), { legacy: false, h264: true });
+  assert.deepEqual(graphicsOptions('smooth', null), { legacy: false, h264: false });
+  assert.deepEqual(graphicsOptions('smooth', {}), { legacy: false, h264: false });
+  assert.deepEqual(graphicsOptions('unknown', decoder), { legacy: true, h264: false });
+});
 
 test('RDP 按完整 TLS 记录处理数据，兼容拆分包、合并包并限制长度', () => {
   const a = Uint8Array.of(22, 3, 3, 0, 1, 42);

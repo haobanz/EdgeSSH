@@ -9,6 +9,8 @@ const canvas = $('canvas');
 const status = $('#status');
 const password = $('#password');
 const verify = $('#verify');
+const graphics = $('#graphics');
+const startup = new AbortController();
 let phase = 'HOSTS';
 function step(name, message) {
   phase = name;
@@ -21,6 +23,7 @@ let session,
 function finish(code = 'CLOSED') {
   if (done) return;
   done = true;
+  startup.abort();
   clearTimeout(timeout);
   unbind?.();
   try {
@@ -50,11 +53,19 @@ document.addEventListener('fullscreenchange', () => {
 });
 window.addEventListener('pagehide', () => finish());
 window.addEventListener('auth-required', () => finish('EXPIRED'));
+graphics.onchange = () => {
+  $('#graphics-hint').hidden = graphics.value !== 'smooth';
+};
 
-async function start() {
-  const id = location.hash.slice(1);
-  if (!/^[a-f0-9-]{36}$/.test(id)) return finish('HOST');
-  const host = (await listHosts()).find((h) => h.id === id && h.protocol === 'rdp');
+async function loadTarget(id) {
+  const [hosts, tlsModule] = await Promise.all([
+    listHosts(),
+    WebAssembly.compileStreaming(fetch('/rdp/tls.wasm', { signal: startup.signal })).catch(() => {
+      throw Error('WASM');
+    }),
+  ]);
+  if (done) return;
+  const host = hosts.find((h) => h.id === id && h.protocol === 'rdp');
   if (!host) return finish('HOST');
   const { username, host: destination, port, name, updatedAt } = host;
   const address = (destination.includes(':') ? '[' + destination + ']' : destination) + ':' + port;
@@ -66,17 +77,21 @@ async function start() {
   endpoint.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
   endpoint.search = new URLSearchParams({ host: id, updatedAt: String(updatedAt) });
   const url = endpoint.href;
-  step('LOAD', '正在加载远程桌面组件…');
-  const [tlsModule] = await Promise.all([
-    WebAssembly.compileStreaming(fetch('/rdp/tls.wasm')).catch(() => {
-      throw Error('WASM');
-    }),
-    prepareClient(),
-  ]);
-  if (done) return;
   step('PROBE', '正在读取服务器证书…');
-  const pin = await probeCertificate(url, tlsModule);
+  const pin = await probeCertificate(url, tlsModule, startup.signal);
   if (done) return;
+  step('LOAD', '正在准备远程桌面…');
+  return { name, username, destination, address, url, tlsModule, pin };
+}
+
+async function start() {
+  const id = location.hash.slice(1);
+  if (!/^[a-f0-9-]{36}$/.test(id)) return finish('HOST');
+  // The certificate probe only needs the smaller TLS module. Keep the login
+  // form hidden until both the probe and the desktop client are ready.
+  const [target] = await Promise.all([loadTarget(id), prepareClient()]);
+  if (done || !target) return;
+  const { name, username, destination, address, url, tlsModule, pin } = target;
   const fingerprint = Array.from(pin, (b) => b.toString(16).toUpperCase().padStart(2, '0')).join(':');
   const key = 'edgessh.rdp.sha256.' + id + '.' + address;
   let trusted;
@@ -144,7 +159,7 @@ async function start() {
         url,
         username,
         password: password.value,
-        graphics: $('#graphics').value,
+        graphics: graphics.value,
         resolution: $('#resolution').value.split('x').map(Number),
         onStatus(stage, meta) {
           if (stage === 'connected') {
@@ -174,4 +189,8 @@ async function start() {
     }
   };
 }
-start().catch((e) => finish(e.message));
+start().catch((e) => {
+  // Module loading can now fail while the certificate probe is in flight.
+  if (e.message === 'WASM' || e.message === 'RDP_INIT') phase = 'LOAD';
+  finish(e.message);
+});
