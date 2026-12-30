@@ -115,6 +115,40 @@ test('主机列表编辑打开正确弹窗并回填资料', async ({ page }) => 
   await expect(editor).toBeVisible();
 });
 
+test('主机分组下拉首项新建，编辑时从空白输入并只保存最终组名', async ({ page }) => {
+  await dashboardFixture(page);
+  await expect(page.locator('#host-list')).toContainText(host.name);
+  const form = page.locator('#cloud-host-form');
+  const group = form.locator('select[name=group]');
+  const input = form.locator('input[name=newGroup]');
+  await page.getByRole('button', { name: '＋ 添加主机', exact: true }).click();
+  await expect(group).toHaveValue('个人');
+  await expect(group.locator('option').first()).toContainText('新建分组');
+  await group.selectOption({ index: 0 });
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue('');
+  await input.fill('   ');
+  await expect(form.locator('input[name=newGroup]:invalid')).toHaveCount(1);
+  await group.selectOption(host.group);
+  await expect(input).toBeHidden();
+  await expect(input).toBeDisabled();
+  await form.getByRole('button', { name: '取消' }).click();
+
+  await page.getByRole('button', { name: '编辑 Tokyo production' }).click();
+  await expect(group).toHaveValue(host.group);
+  await group.selectOption({ index: 0 });
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue('');
+  await input.fill(' 测试环境 ');
+  const saved = page.waitForRequest(request => request.method() === 'PUT' && request.url().endsWith('/api/hosts/alpha'));
+  await page.route('**/api/hosts/alpha', route => route.fulfill({ json: { host: { ...host, group: '测试环境' } } }));
+  await form.locator('#save-cloud-host').click();
+  const body = (await saved).postDataJSON();
+  expect(body.group).toBe('测试环境');
+  expect(body).not.toHaveProperty('newGroup');
+  await expect(form).toBeHidden();
+});
+
 test('RDP 仅保存连接资料，独立打开桌面并隔离 SSH 凭据与主机列表', async ({ page, context }) => {
   await dashboardFixture(page);
   await expect(page.locator('#host-list')).toContainText(host.name);

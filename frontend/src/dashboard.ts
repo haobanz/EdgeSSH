@@ -123,7 +123,8 @@ export class Dashboard {
           <div class="host-form-grid">
             <label class="wide">连接协议<select name="protocol"><option value="ssh">SSH · 安全终端</option><option value="rdp">RDP · 远程桌面（实验性）</option></select></label>
             <label>名称<input name="name" maxlength="80" placeholder="例如：Tokyo VPS" required></label>
-            <label>分组<input name="group" maxlength="40" value="个人" list="host-groups"><datalist id="host-groups"></datalist></label>
+            <label>分组<select name="group" id="host-groups"></select></label>
+            <label class="wide" id="new-group-field" hidden>新分组名<input name="newGroup" maxlength="40" pattern=".*\\S.*" placeholder="输入新分组名" spellcheck="false" required disabled></label>
             <label class="wide">主机地址<input name="host" maxlength="253" placeholder="IP 地址或域名" required spellcheck="false"></label>
             <label><span id="cloud-username-label">SSH 用户名</span><input name="username" value="root" maxlength="128" required spellcheck="false"></label>
             <label>端口<input name="port" type="number" min="1" max="65535" value="22" required></label>
@@ -192,6 +193,7 @@ export class Dashboard {
       if (!(await this.actions.leaveWorkspace())) return;
       this.openWorkspace(); this.actions.quickConnect();
     });
+    this.field('group').addEventListener('change', () => this.updateGroupField());
     this.field('protocol').addEventListener('change', () => {
       const rdp = this.isRdp;
       const port = this.field('port');
@@ -647,18 +649,32 @@ export class Dashboard {
     this.get('#host-dialog-title').textContent = host ? '编辑主机' : '添加主机';
     this.field('protocol').value = host?.protocol ?? 'ssh';
     this.field('protocol').disabled = Boolean(host);
-    for (const name of ['name', 'group', 'host', 'port', 'username', 'authMethod', 'fingerprint', 'initialCommand', 'termType', 'encoding'] as const) {
+    for (const name of ['name', 'host', 'port', 'username', 'authMethod', 'fingerprint', 'initialCommand', 'termType', 'encoding'] as const) {
       if (host) this.field(name).value = String(host[name]);
     }
     if (host?.keychainId) this.field('authMethod').value = 'keychain';
     fillJumpHosts(this.field('jumpHostId') as HTMLSelectElement, this.hosts, host?.jumpHostId, host?.id);
     fillKeychainSelect(this.field('keychainId') as HTMLSelectElement, this.actions.keychain.keys, host?.keychainId ?? '');
     this.root.querySelectorAll('.credential-help').forEach((node) => { node.textContent = host ? '留空保留已保存的凭据；切换认证方式时需填写新凭据。' : '凭据仅由 Worker 加密后存入 D1。'; });
-    const groups = this.get('#host-groups'); groups.replaceChildren();
-    for (const group of new Set(this.hosts.map((item) => item.group))) {
-      const option = document.createElement('option'); option.value = group; groups.append(option);
+    const groups = this.get<HTMLSelectElement>('#host-groups');
+    groups.replaceChildren(new Option('＋ 新建分组', ''));
+    for (const group of new Set(['个人', ...this.hosts.map((item) => item.group)])) {
+      if (group) groups.add(new Option(group, group));
     }
+    groups.value = host?.group || this.group || '个人';
+    this.updateGroupField();
     this.updateProtocolFields(); this.dialog.showModal(); this.field('name').focus();
+  }
+
+  private updateGroupField(): void {
+    const creating = this.field('group').value === '';
+    const input = this.field('newGroup');
+    this.get('#new-group-field').hidden = !creating;
+    input.disabled = !creating;
+    if (creating) {
+      input.value = '';
+      input.focus();
+    }
   }
 
   private closeEditor(): void { if (!this.busy) this.dialog.close(); }
@@ -757,7 +773,7 @@ export class Dashboard {
   private hostInput(): HostInput {
     const value = (name: string) => this.field(name).value;
     const common = {
-      name: value('name'), group: value('group'), host: value('host').trim(), port: Number(value('port')), username: value('username').trim(),
+      name: value('name'), group: value('group') || value('newGroup').trim(), host: value('host').trim(), port: Number(value('port')), username: value('username').trim(),
     };
     if (this.isRdp) return { ...common, protocol: 'rdp', authMethod: 'password' };
     const input: HostInput = {
